@@ -75,6 +75,59 @@ enum Command {
         #[arg(long, value_enum, default_value_t = DecodeBackend::Cpu)]
         decode_backend: DecodeBackend,
     },
+    /// Inkling-2-Mini: patch an edited HF checkpoint into a copy of the author HGN pack.
+    InklingRepack(InklingRepackArgs),
+}
+
+#[derive(Args)]
+struct InklingRepackArgs {
+    /// Author preview pack directory (peonist-ai/halogen-inkling-2-mini) or its inkling2-mini.hgn.
+    #[arg(long)]
+    author: PathBuf,
+    /// Edited checkpoint: one .safetensors file or a shard directory.
+    #[arg(long)]
+    source: PathBuf,
+    /// Unedited checkpoint to diff against (for example thinkingmachines/Inkling-2-Mini).
+    #[arg(long, required_unless_present = "all")]
+    reference: Option<PathBuf>,
+    /// New output directory for inkling2-mini.hgn, sidecars and tokenizer.
+    #[arg(long)]
+    output: PathBuf,
+    /// HGN identity; the inkling-preview server requires inkling2-mini.
+    #[arg(long, default_value = bf16_to_hgn::inkling::repack::DEFAULT_IDENTITY)]
+    identity: String,
+    /// Patch every mappable source tensor instead of only the changed ones.
+    #[arg(long)]
+    all: bool,
+    /// Limit layer slots to a range such as 9-18 (inclusive) or one layer.
+    #[arg(long, value_parser = parse_layers)]
+    layers: Option<std::ops::RangeInclusive<usize>>,
+    /// Drop edited source tensors that have no HGN slot instead of failing.
+    #[arg(long)]
+    allow_unmapped: bool,
+    /// Relative RMSE that marks a dtype-mismatched tensor (e.g. BF16 vs NVFP4) as changed.
+    #[arg(long, default_value_t = 1e-3)]
+    tolerance: f64,
+    #[arg(long, default_value_t = std::thread::available_parallelism().map_or(1, |n| n.get()))]
+    threads: usize,
+    /// Print the patch plan without writing output.
+    #[arg(long)]
+    dry_run: bool,
+    /// Skip the sha256 of the output main file.
+    #[arg(long)]
+    no_sha256: bool,
+}
+
+fn parse_layers(text: &str) -> std::result::Result<std::ops::RangeInclusive<usize>, String> {
+    let parse = |s: &str| s.trim().parse::<usize>().map_err(|e| format!("{s:?}: {e}"));
+    let (a, b) = match text.split_once('-') {
+        Some((a, b)) => (parse(a)?, parse(b)?),
+        None => (parse(text)?, parse(text)?),
+    };
+    if a > b {
+        return Err(format!("empty layer range {text}"));
+    }
+    Ok(a..=b)
 }
 
 #[derive(Args)]
@@ -231,6 +284,23 @@ fn run() -> Result<()> {
                 &Progress::stderr(),
             )?;
             print_json(&report)?;
+        }
+        Command::InklingRepack(a) => {
+            let report = bf16_to_hgn::inkling::repack::run(&bf16_to_hgn::inkling::repack::Options {
+                author: a.author,
+                source: a.source,
+                reference: a.reference,
+                output: a.output,
+                identity: a.identity,
+                all: a.all,
+                layers: a.layers,
+                allow_unmapped: a.allow_unmapped,
+                tolerance: a.tolerance,
+                threads: a.threads,
+                dry_run: a.dry_run,
+                sha256: !a.no_sha256,
+            })?;
+            print_json(&serde_json::to_value(&report)?)?;
         }
     }
     Ok(())

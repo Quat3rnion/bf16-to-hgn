@@ -345,6 +345,90 @@ and verification. Signatures and consumed-byte hashes are checked. Concurrent
 external truncation of an mmap-backed HF input cannot be made safe by metadata
 checks alone; HGN/GGUF use bounded positional reads.
 
+## Inkling-2-Mini repack
+
+The `inkling-repack` command makes a Halogen `inkling-preview` pack from an
+edited Inkling-2-Mini (`inkling2_loop`) checkpoint. It does not plan a new
+container. It copies the author preview pack
+(`peonist-ai/halogen-inkling-2-mini`), writes new payloads into the slots of
+the edited tensors only, and sets the xor32 of each changed entry. The other
+author payloads stay byte-identical. The `convert`, `plan` and `verify`
+commands do not accept Inkling sources.
+
+```sh
+$BIN inkling-repack \
+  --author ~/models/halogen-inkling-2-mini \
+  --source ~/models/Inkling-2-Mini-Unbound \
+  --reference ~/models/Inkling-2-Mini \
+  --output ~/models/Inkling-2-Mini-Unbound-HGN
+```
+
+- `--source` and `--reference` accept one `.safetensors` file, a directory
+  with `model.safetensors.index.json`, or a flat directory of shards.
+- The command compares each source tensor with `--reference`. Tensors with
+  the same dtype must be byte-identical. Tensors with a different dtype (for
+  example dequantized BF16 experts against vendor NVFP4) are decoded and
+  compared with relative RMSE; `--tolerance` sets the limit (default `1e-3`).
+- `--all` patches every source tensor that has a slot, with or without a
+  reference. Use `--layers 9-18` to limit layer slots. Use `--dry-run` to
+  print the plan without output.
+- The output directory gets `inkling2-mini.hgn`, the vision, MTP and
+  `mtp-vmap.bin` sidecars and `tokenizer/` from the author pack (hard links
+  when possible), and `inkling-repack-manifest.json`. The command writes the
+  main file as a hidden partial file, reads back every patched slot, and then
+  renames it. It does not replace existing files.
+- The identity stays `inkling2-mini`. The `inkling-preview` server requires
+  it. Serve with `ghcr.io/peonist-ai/halogen-flash-server:*-inkling-preview`;
+  the API model ID is `inkling-2-mini`.
+
+The author slot code selects the encoding:
+
+| HF tensor (`model.llm.` prefix) | HGN slot | Store |
+|---|---|---|
+| `embed.weight` | `embed.weight` | BF16 copy |
+| `layers.L.attn.{wq_du,wk_dv,wv_dv,wo_ud,gate_attn}.weight` | `L.{wq,wk,wv,wo,wgate}` | 32: Q8G32, int8 + bf16 scale per 32 values; scale `bf16(amax/t)`, `t` in {127, 124, 121, 118}, lowest squared error |
+| `layers.L.attn.wr_du.weight` | `L.wr` | BF16 |
+| `layers.L.{attn_sconv,attn.k_sconv,attn.v_sconv,mlp_sconv}.weight` `[C,1,4]` | `L.{attn,k,v,mlp}_taps` `[C,4]` | F32, taps reversed |
+| `layers.L.attn.{k,v}_sconv.static_w` `[4,C]` | `L.{k,v}_stat` `[C,4]` | F32, transposed |
+| `layers.L.attn.{k,v}_sconv.weight_proj` | `L.{k,v}_wproj` | BF16 |
+| `layers.L.mlp.experts.{w13,w2}_weight` (+ `_scale`, `_amax`, `_outer_scale_denominator`) | `L.{w13,w2}` | 31: NVFP4 (layers 0-19) or 30: MXFP8 (layers 20-23) |
+| `layers.L.mlp.gate.{weight,bias}` | `L.router.{w,b}` | BF16 / F32 |
+| `layers.L.controllers.{attn,k,v,mlp}.{down,forget,gain}_weight` | `L.gate_{q,k,v,mlp}.{down,forget,gain}` | BF16 (F32 sources are rounded to nearest even) |
+
+Vendor NVFP4 and MXFP8 expert sources are repacked without loss. Store 31
+holds, for each expert, tiles of four E4M3 scales and their 32 code bytes,
+then one f32 `amax/denominator` per expert. Store 30 holds the E4M3 codes,
+then the E8M0 group-32 scales. BF16 expert sources are quantized: NVFP4 with
+outer scale `amax/2688` and E4M3 group-16 scales `gmax/6`; MXFP8 with scale
+`2^ceil(log2(gmax/448))`.
+
+Fidelity: Q8G32 and the NVFP4 tile packer are byte-identical to the
+reference Python tools (`patch_unbound.py`, `nvfp4_pack.py`); the unit tests
+hold golden hashes from those tools. Q8G32 matches about 85% of the author
+blocks; the author scale search is not fully known.
+
+Results on real checkpoints (author pack rev `f9f58b0a`, stock
+`thinkingmachines/Inkling-2-Mini` rev `c9d02830`):
+
+| Source | Patched slots | Main sha256 |
+|---|---|---|
+| `nokeepai/Inkling-2-Mini-Unbound` | 192 | `801988a4…6bbbc`, same as the published pack |
+| `Blackfrost-AI/Inkling-2-Mini-Derisked` | 10 (`L9`–`L18` `wo`) | `7b8ea6d9…43337`, same as the published pack |
+| Stock, `--all` | 489 | All lossless slots equal the author pack; Q8G32 matches 85% of blocks |
+
+The vision, MTP and vmap sidecars keep their author sha256 values. The BF16-to-NVFP4/MXFP8
+encoders use correct round-to-nearest-even E4M3 with the full exponent-15
+range. The Python tools map values in [256, 448) to 448, so those bytes can
+differ from the Python output.
+
+The command stops before it writes output when:
+
+- an edited source tensor has no slot (for example norms, vision or MTP
+  tensors). `--allow-unmapped` drops these edits and lists them in the
+  report.
+- `unembed.weight` is edited. There is no Q6G32 (store 33) encoder.
+- a source shape, dtype or expert format does not fit the author slot.
+
 ## Output directory
 
 ```text
