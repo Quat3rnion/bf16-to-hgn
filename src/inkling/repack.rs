@@ -93,6 +93,7 @@ pub fn classify(name: &str) -> Option<(String, Kind)> {
         "attn.wo_ud.weight" => slot("wo", Kind::Plain),
         "attn.gate_attn.weight" => slot("wgate", Kind::Plain),
         "attn.wr_du.weight" => slot("wr", Kind::Plain),
+        "attn.attn_sink_proj.weight" => slot("wsink", Kind::Plain),
         "attn_sconv.weight" => slot("attn_taps", Kind::Taps),
         "attn.k_sconv.weight" => slot("k_taps", Kind::Taps),
         "attn.v_sconv.weight" => slot("v_taps", Kind::Taps),
@@ -739,6 +740,10 @@ mod tests {
         let c = |n: &str| classify(n).map(|(s, k)| (s, k));
         assert_eq!(c("model.llm.embed.weight"), Some(("embed.weight".into(), Kind::Plain)));
         assert_eq!(c("model.llm.layers.9.attn.wo_ud.weight"), Some(("L9.wo".into(), Kind::Plain)));
+        assert_eq!(
+            c("model.llm.layers.10.attn.attn_sink_proj.weight"),
+            Some(("L10.wsink".into(), Kind::Plain))
+        );
         assert_eq!(c("model.llm.layers.0.attn.gate_attn.weight"), Some(("L0.wgate".into(), Kind::Plain)));
         assert_eq!(c("model.llm.layers.3.attn_sconv.weight"), Some(("L3.attn_taps".into(), Kind::Taps)));
         assert_eq!(c("model.llm.layers.5.attn.k_sconv.static_w"), Some(("L5.k_stat".into(), Kind::Stat)));
